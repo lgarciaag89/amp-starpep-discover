@@ -117,14 +117,30 @@ for classification and a numeric endpoint for regression.
 
 ## Predict from FASTA
 
-Prediction calculates the descriptors required by the model and creates a CSV
-with the peptide identifier, descriptors, and prediction:
+Prediction calculates the descriptors required by the model and splits the
+results into several CSV files. With `--output data\predictions.csv`, a model
+with classes `AMP` and `NoNAMP` produces:
+
+- `predictions_AMP.csv` and `predictions_NoNAMP.csv`: one file per predicted
+  class, with the descriptor columns, `Peptide_ID`, `Sequence`, `Prediction`,
+  and `PositiveScore` (probability of the class selected with
+  `--positive-class`).
+- `predictions_unpredicted.csv`: peptides that could not be predicted because
+  their sequence has characters outside the 20 standard amino acids. Columns:
+  `Peptide_ID`, `Sequence`, `Reason`.
+
+Set the class of interest with `--positive-class` (or the alias
+`--interest-class`).
+
+For a regression (numeric) model, a single `predictions.csv` is written with
+all predictions, plus the unpredicted file.
 
 ```powershell
 $model = "data\training.fasta_rf.model"
 .\scripts\predict.bat `
   --model $model `
   --fasta data\unknown-peptides.fasta `
+  --positive-class AMP `
   --output data\predictions.csv
 ```
 
@@ -133,6 +149,7 @@ MODEL="data/training.fasta_rf.model"
 sh scripts/predict.sh \
   --model "$MODEL" \
   --fasta data/unknown-peptides.fasta \
+  --positive-class AMP \
   --output data/predictions.csv
 ```
 
@@ -151,6 +168,7 @@ processed per block (default: 10,000). For example:
 .\scripts\predict.bat `
   --model $model `
   --fasta data\unknown-peptides.fasta `
+  --positive-class AMP `
   --output data\predictions.csv `
   --threads 8 `
   --block-size 5000
