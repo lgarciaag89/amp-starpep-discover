@@ -46,25 +46,27 @@ public final class PredictPeptidesCli {
             return 0;
         }
 
-        String[] unexpectedArgs = commandLine.getArgs();
-
-        if (unexpectedArgs.length > 0) {
-            if (LOGGER.isErrorEnabled()) {
-                LOGGER.error(
-                        "Unexpected arguments: {}",
-                        String.join(" ", unexpectedArgs)
-                );
-            }
-
-            new HelpFormatter().printHelp(NAME, options, true);
+        if (hasUnexpectedArgs(commandLine, options)) {
             return 2;
         }
 
         String modelPath = commandLine.getOptionValue("m");
         String fastaPath = commandLine.getOptionValue("f");
+        String positiveClass = commandLine.getOptionValue("p");
+        String interestClass = commandLine.getOptionValue("i");
+        String targetClass = selectTargetClass(positiveClass, interestClass);
+        if (targetClass == null && positiveClass != null && interestClass != null
+                && !positiveClass.isBlank() && !interestClass.isBlank()) {
+            LOGGER.error("--positive-class and --interest-class must match "
+                    + "when both are provided");
+            new HelpFormatter().printHelp(NAME, options, true);
+            return 2;
+        }
         if (modelPath == null || modelPath.isBlank()
-                || fastaPath == null || fastaPath.isBlank()) {
-            LOGGER.error("Both --model and --fasta are required");
+                || fastaPath == null || fastaPath.isBlank()
+                || targetClass == null) {
+            LOGGER.error("--model, --fasta and one of --positive-class "
+                    + "or --interest-class are required");
             new HelpFormatter().printHelp(NAME, options, true);
             return 2;
         }
@@ -89,16 +91,21 @@ public final class PredictPeptidesCli {
                 throw new IllegalArgumentException(
                         "--block-size must be at least 1");
             }
-            long total = StreamingFastaPredictor.predict(
+            StreamingFastaPredictor.Summary summary =
+                    StreamingFastaPredictor.predict(
                     Path.of(modelPath), fastaFile, outputFile,
+                    targetClass,
                     threads, blockSize,
                     (done, fraction) -> logProgress(start, done, fraction));
-            LOGGER.info("Predicted {} peptides in {} ms ({} threads)",
-                    total,
+            LOGGER.info("Predicted {} peptides, {} could not be predicted "
+                            + "({} ms, {} threads)",
+                    summary.predicted(),
+                    summary.unpredicted(),
                     (System.nanoTime() - start) / 1_000_000,
                     threads);
-            LOGGER.info("Predictions written to {}",
-                    outputFile.toAbsolutePath());
+            for (Path file : summary.outputFiles()) {
+                LOGGER.info("Output written to {}", file.toAbsolutePath());
+            }
             return 0;
         } catch (Exception exception) {
             LOGGER.error("Could not predict peptides: {}",
@@ -140,8 +147,15 @@ public final class PredictPeptidesCli {
                 "Path to the serialized Weka model");
         options.addOption("f", "fasta", true,
                 "FASTA file containing peptides to predict");
+        options.addOption("p", "positive-class", true,
+                "Nominal class value to report as PositiveScore");
+        options.addOption("i", "interest-class", true,
+                "Alias of --positive-class (class of interest)");
         options.addOption("o", "output", true,
-                "Output CSV path (default: <fasta-name>_predictions.csv)");
+                "Output CSV base path; one file per predicted class "
+                        + "(<base>_<class>.csv) plus <base>_unpredicted.csv; "
+                        + "prediction files include Prediction and PositiveScore "
+                        + "(default: <fasta-name>_predictions.csv)");
         options.addOption("t", "threads", true,
                 "Worker threads (default: available processors)");
         options.addOption("b", "block-size", true,
@@ -149,6 +163,38 @@ public final class PredictPeptidesCli {
                         + "memory (default: 10000)");
         options.addOption("h", "help", false, "Show help and exit");
         return options;
+    }
+
+    private static boolean hasUnexpectedArgs(
+            CommandLine commandLine,
+            Options options) {
+        String[] unexpectedArgs = commandLine.getArgs();
+        if (unexpectedArgs.length == 0) {
+            return false;
+        }
+        if (LOGGER.isErrorEnabled()) {
+            LOGGER.error(
+                    "Unexpected arguments: {}",
+                    String.join(" ", unexpectedArgs)
+            );
+        }
+        new HelpFormatter().printHelp(NAME, options, true);
+        return true;
+    }
+
+    private static String selectTargetClass(
+            String positiveClass,
+            String interestClass) {
+        boolean hasPositive = positiveClass != null && !positiveClass.isBlank();
+        boolean hasInterest = interestClass != null && !interestClass.isBlank();
+        if (!hasPositive && !hasInterest) {
+            return null;
+        }
+        if (hasPositive && hasInterest
+                && !positiveClass.equals(interestClass)) {
+            return null;
+        }
+        return hasPositive ? positiveClass : interestClass;
     }
 
     private static Path defaultOutputPath(Path fastaFile) {

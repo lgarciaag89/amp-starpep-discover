@@ -25,25 +25,30 @@ public final class PeptidePredictionScheduler {
     /**
      * Descriptor values and prediction for each peptide, in input order.
      */
-    public record Result(double[][] descriptors, double[] predictions) {
+    public record Result(
+            double[][] descriptors,
+            double[] predictions,
+            double[] positiveScores) {
         @Override
         public boolean equals(Object obj) {
             if (this == obj) {
                 return true;
             }
 
-            if (!(obj instanceof Result(double[][] otherDescriptors, double[] otherPredictions))) {
-                return false;
-            }
-
-            return Arrays.deepEquals(descriptors, otherDescriptors)
-                    && Arrays.equals(predictions, otherPredictions);
+            return obj instanceof Result(
+                    var otherDescriptors,
+                    var otherPredictions,
+                    var otherPositiveScores)
+                    && Arrays.deepEquals(descriptors, otherDescriptors)
+                    && Arrays.equals(predictions, otherPredictions)
+                    && Arrays.equals(positiveScores, otherPositiveScores);
         }
 
         @Override
         public int hashCode() {
             int result = Arrays.deepHashCode(descriptors);
             result = 31 * result + Arrays.hashCode(predictions);
+            result = 31 * result + Arrays.hashCode(positiveScores);
             return result;
         }
 
@@ -51,6 +56,7 @@ public final class PeptidePredictionScheduler {
         public String toString() {
             return "Result[descriptors=" + Arrays.deepToString(descriptors)
                     + ", predictions=" + Arrays.toString(predictions)
+                    + ", positiveScores=" + Arrays.toString(positiveScores)
                     + "]";
         }
     }
@@ -59,17 +65,24 @@ public final class PeptidePredictionScheduler {
     private final Instances header;
     private final List<String> descriptors;
     private final int[] attributeIndexes;
+    private final int positiveClassIndex;
     private final int threads;
 
     public PeptidePredictionScheduler(
             Classifier model,
             Instances header,
             List<String> descriptors,
+            int positiveClassIndex,
             int threads) {
         this.model = Objects.requireNonNull(model);
         this.header = Objects.requireNonNull(header);
         this.descriptors = List.copyOf(descriptors);
+        this.positiveClassIndex = positiveClassIndex;
         this.threads = Math.max(1, threads);
+        if (this.positiveClassIndex < 0) {
+            throw new IllegalArgumentException(
+                    "Positive class index must be >= 0");
+        }
         this.attributeIndexes = new int[this.descriptors.size()];
         for (int i = 0; i < attributeIndexes.length; i++) {
             var attribute = header.attribute(this.descriptors.get(i));
@@ -88,6 +101,7 @@ public final class PeptidePredictionScheduler {
         int count = peptides.size();
         double[][] values = new double[count][];
         double[] predictions = new double[count];
+        double[] positiveScores = new double[count];
 
         // Descriptor calculation is the parallel part. Copying the classifier
         // per thread is far costlier than the prediction itself, so a single
@@ -95,7 +109,8 @@ public final class PeptidePredictionScheduler {
         IntConsumer task = index -> {
             try {
                 processOne(
-                        peptides.get(index), index, values, predictions);
+                        peptides.get(index), index, values, predictions,
+                        positiveScores);
             } catch (Exception exception) {
                 throw new IllegalStateException(
                         "Failed to predict peptide "
@@ -104,7 +119,7 @@ public final class PeptidePredictionScheduler {
             }
         };
         schedule(peptides, task);
-        return new Result(values, predictions);
+        return new Result(values, predictions, positiveScores);
     }
 
     private void schedule(List<Peptide> peptides, IntConsumer task) {
@@ -121,7 +136,8 @@ public final class PeptidePredictionScheduler {
             Peptide peptide,
             int index,
             double[][] values,
-            double[] predictions) throws Exception {
+            double[] predictions,
+            double[] positiveScores) throws Exception {
         double[] row = new double[descriptors.size()];
         double[] instanceValues = new double[header.numAttributes()];
         Arrays.fill(instanceValues, Double.NaN);
@@ -134,6 +150,13 @@ public final class PeptidePredictionScheduler {
         values[index] = row;
         synchronized (model) {
             predictions[index] = model.classifyInstance(instance);
+            double[] distribution = model.distributionForInstance(instance);
+            if (positiveClassIndex >= distribution.length) {
+                throw new IllegalStateException(
+                        "Positive class index is outside prediction distribution: "
+                                + positiveClassIndex + " >= " + distribution.length);
+            }
+            positiveScores[index] = distribution[positiveClassIndex];
         }
     }
 
