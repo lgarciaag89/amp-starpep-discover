@@ -153,7 +153,8 @@ public final class PredictPeptidesCli {
                 "Alias of --positive-class (class of interest)");
         options.addOption("o", "output", true,
                 "Output CSV base path; one file per predicted class "
-                        + "(<base>_<class>.csv) plus <base>_unpredicted.csv; "
+                        + "(<base>_<class>.csv) plus <base>_unpredicted.csv "
+                        + "and <base>_all_complete.csv; "
                         + "prediction files include Prediction and PositiveScore "
                         + "(default: <fasta-name>_predictions.csv)");
         options.addOption("t", "threads", true,
