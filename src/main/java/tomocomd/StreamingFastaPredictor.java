@@ -33,7 +33,8 @@ import weka.core.SerializationHelper;
  * ({@code <base>_<class>.csv}) with the column descriptors, Peptide_ID,
  * Sequence, Prediction, PositiveScore. Peptides containing characters outside
  * the 20 standard amino acids are not predicted; they are listed in
- * {@code <base>_unpredicted.csv}
+ * {@code <base>_unpredicted.csv}. A consolidated file with every peptide is
+ * also written as {@code <base>_all_complete.csv}.
  * with the columns Peptide_ID, Sequence, Reason. {@code <base>} is the output
  * path without its extension.
  */
@@ -49,6 +50,7 @@ public final class StreamingFastaPredictor {
     static final String SEQUENCE_ATTRIBUTE = "Sequence";
     static final String REASON_ATTRIBUTE = "Reason";
     static final String UNPREDICTED_SUFFIX = "_unpredicted";
+    static final String ALL_COMPLETE_SUFFIX = "_all_complete";
     private static final String STANDARD_AMINO_ACIDS = "ACDEFGHIKLMNPQRSTVWY";
 
     private record FastaRecord(String id, String sequence) {
@@ -81,9 +83,12 @@ public final class StreamingFastaPredictor {
                 new LinkedHashMap<>();
         private BufferedWriter single;
         private final BufferedWriter unpredicted;
+        private final BufferedWriter allComplete;
+        private final int descriptorCount;
         private final List<Path> files = new ArrayList<>();
 
         Outputs(Path output, LoadedModel loaded) throws IOException {
+            descriptorCount = loaded.descriptors().size();
             String name = output.getFileName().toString();
             int dot = name.lastIndexOf('.');
             String base = dot > 0 ? name.substring(0, dot) : name;
@@ -103,6 +108,9 @@ public final class StreamingFastaPredictor {
                 }
                 unpredicted = open(output.resolveSibling(
                         base + UNPREDICTED_SUFFIX + ".csv"), null);
+                allComplete = open(output.resolveSibling(
+                        base + ALL_COMPLETE_SUFFIX + ".csv"),
+                        loaded.descriptors(), true);
             } catch (IOException | RuntimeException exception) {
                 closeQuietly();
                 throw exception;
@@ -110,6 +118,14 @@ public final class StreamingFastaPredictor {
         }
 
         private BufferedWriter open(Path file, List<String> descriptors)
+                throws IOException {
+            return open(file, descriptors, false);
+        }
+
+        private BufferedWriter open(
+                Path file,
+                List<String> descriptors,
+                boolean includeReason)
                 throws IOException {
             if (files.contains(file)) {
                 throw new IllegalArgumentException(
@@ -128,7 +144,7 @@ public final class StreamingFastaPredictor {
                             + "," + SEQUENCE_ATTRIBUTE + "," + REASON_ATTRIBUTE);
                     writer.newLine();
                 } else {
-                    writeHeader(writer, descriptors);
+                    writeHeader(writer, descriptors, includeReason);
                 }
                 return writer;
             } catch (IOException | RuntimeException exception) {
@@ -143,7 +159,9 @@ public final class StreamingFastaPredictor {
         }
 
         private void writeHeader(
-                BufferedWriter writer, List<String> descriptors)
+                BufferedWriter writer,
+                List<String> descriptors,
+                boolean includeReason)
                 throws IOException {
             for (String name : descriptors) {
                 writer.write(csvField(name));
@@ -156,7 +174,53 @@ public final class StreamingFastaPredictor {
             writer.write(PREDICTION_LABEL);
             writer.write(',');
             writer.write(POSITIVE_SCORE_LABEL);
+            if (includeReason) {
+                writer.write(',');
+                writer.write(REASON_ATTRIBUTE);
+            }
             writer.newLine();
+        }
+
+        void writePredictedToAllComplete(
+                double[] descriptors,
+                FastaRecord fastaRecord,
+                String prediction,
+                double positiveScore) throws IOException {
+            for (double value : descriptors) {
+                allComplete.write(Double.isNaN(value)
+                        ? "?"
+                        : Double.toString(value));
+                allComplete.write(',');
+            }
+            allComplete.write(csvField(fastaRecord.id()));
+            allComplete.write(',');
+            allComplete.write(csvField(fastaRecord.sequence()));
+            allComplete.write(',');
+            allComplete.write(csvField(prediction));
+            allComplete.write(',');
+            allComplete.write(Double.isNaN(positiveScore)
+                    ? "?"
+                    : Double.toString(positiveScore));
+            allComplete.write(',');
+            allComplete.newLine();
+        }
+
+        void writeUnpredictedToAllComplete(
+                FastaRecord fastaRecord,
+                String reason) throws IOException {
+            for (int i = 0; i < descriptorCount; i++) {
+                allComplete.write("?,");
+            }
+            allComplete.write(csvField(fastaRecord.id()));
+            allComplete.write(',');
+            allComplete.write(csvField(fastaRecord.sequence()));
+            allComplete.write(',');
+            allComplete.write('?');
+            allComplete.write(',');
+            allComplete.write('?');
+            allComplete.write(',');
+            allComplete.write(csvField(reason));
+            allComplete.newLine();
         }
 
         BufferedWriter writerFor(String prediction) {
@@ -170,6 +234,9 @@ public final class StreamingFastaPredictor {
             }
             if (unpredicted != null) {
                 all.add(unpredicted);
+            }
+            if (allComplete != null) {
+                all.add(allComplete);
             }
             return all;
         }
@@ -431,6 +498,7 @@ public final class StreamingFastaPredictor {
                         + csvField(fastaRecord.sequence()) + ','
                         + csvField(reason));
                 outputs.unpredicted.newLine();
+                outputs.writeUnpredictedToAllComplete(fastaRecord, reason);
             }
         }
         if (valid.isEmpty()) {
@@ -469,6 +537,11 @@ public final class StreamingFastaPredictor {
                     ? "?"
                     : Double.toString(positiveScore));
             writer.newLine();
+            outputs.writePredictedToAllComplete(
+                    result.descriptors()[i],
+                    valid.get(i),
+                    prediction,
+                    positiveScore);
         }
         return new int[]{valid.size(), records.size() - valid.size()};
     }
